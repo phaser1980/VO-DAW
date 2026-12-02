@@ -204,13 +204,13 @@ Good evening, and welcome to the Absolute State.
     const host = this.root.querySelector(".sp-markers");
     const markers = [...(this.project?.markers || [])].sort((a, b) => a.timeSec - b.timeSec);
     if (!markers.length) {
-      host.innerHTML = `<p class="sp-empty">No markers. <b>M</b> drops one at the playhead.</p>`;
+      host.innerHTML = `<p class="sp-empty">No markers. <b>M</b> drops one at the playhead; <b>Ctrl+E</b> drops an edit point that export can split at.</p>`;
       return;
     }
     host.innerHTML = markers
       .map(
         (m) => `
-      <div class="sp-marker" data-id="${m.id}">
+      <div class="sp-marker${m.kind === "cut" ? " is-cut" : ""}" data-id="${m.id}" title="${m.kind === "cut" ? "Edit point: export splits the audio here" : ""}">
         <button class="sp-mk-time">${formatTime(m.timeSec)}</button>
         <input class="sp-mk-label" value="${esc(m.label)}" spellcheck="false" />
         <button class="sp-mk-del" title="Delete">✕</button>
@@ -268,7 +268,10 @@ Good evening, and welcome to the Absolute State.
    */
   syncToTime(sec) {
     if (this.tab !== "prompter" || !this.followPlayback) return;
-    const markers = [...(this.project?.markers || [])].sort((a, b) => a.timeSec - b.timeSec);
+    // Edit points (Ctrl+E) mark file splits, not script sections.
+    const markers = (this.project?.markers || [])
+      .filter((m) => m.kind !== "cut")
+      .sort((a, b) => a.timeSec - b.timeSec);
     if (!markers.length) return;
 
     let idx = -1;

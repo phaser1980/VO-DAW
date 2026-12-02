@@ -657,3 +657,43 @@ kbd {
   .gutter { display: none; }
   .centre { order: -1; min-height: 60vh; }
 }
+
+/* ---------------------------------------------------------------- edit points (Ctrl+E) */
+:root { --cut: #ff6fae; }
+
+/* Full-window border flash: visible from across the room, silent, never
+   blocks a click. */
+#cut-flash {
+  position: fixed; inset: 0; z-index: 90; pointer-events: none;
+  box-shadow: inset 0 0 0 6px var(--cut), inset 0 0 80px rgba(255, 111, 174, .35);
+  opacity: 0;
+}
+#cut-flash.is-dup { box-shadow: inset 0 0 0 4px var(--text-dim); }
+#cut-flash.is-on { animation: cut-flash 420ms ease-out forwards; }
+.cut-flash-badge {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  background: var(--cut); color: #1a0711; font: 600 15px var(--mono);
+  padding: 4px 12px; border-radius: 999px;
+}
+#cut-flash.is-dup .cut-flash-badge { background: var(--bg-raised); color: var(--text-dim); }
+@keyframes cut-flash {
+  0% { opacity: 1; }
+  45% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Still a clear confirmation, just a hard on/off rather than a fade. */
+  #cut-flash.is-on { animation: cut-flash-step 350ms steps(1, end) forwards; }
+  @keyframes cut-flash-step { 0% { opacity: 1; } 100% { opacity: 0; } }
+}
+
+.sp-marker.is-cut .sp-mk-time { color: var(--cut); }
+.sp-marker.is-cut { box-shadow: inset 2px 0 0 var(--cut); }
+
+.ex-split { border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 11px; margin: 12px 0 0; display: flex; flex-direction: column; gap: 7px; }
+.ex-split kbd { font-family: var(--mono); font-size: 10px; border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
+.ex-split-opts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-left: 18px; }
+.ex-split-opts[hidden] { display: none; }
+.ex-split-hint { font-size: 11px; color: var(--text-dim); }
+.ex-seglist { margin: 10px 0 0; padding-left: 22px; max-height: 160px; overflow-y: auto; font-size: 11px; color: var(--text-dim); }
+.ex-seglist code { color: var(--text); }

@@ -19,6 +19,8 @@
 import { ensureWorklets, createVoiceChain } from "./voicechain.js";
 import { createCharacterFX } from "./character.js";
 import { encodeWav } from "./wav.js";
+import { trimBounds, edgeFades, readVoiceMono } from "./silence.js";
+import { makeZip } from "../zip.js";
 import { integratedLoudness, truePeakDb, samplePeakDb } from "./loudness.js";
 import { audibleTracks, clipDuration, clipEnd, projectDuration } from "../model.js";
 import { dbToGain, isoDate, safeFilename } from "../util.js";
@@ -259,13 +261,11 @@ export function encodeMp3(channels, sampleRate, kbps = 320, onProgress) {
 /* ------------------------------------------------------------------ */
 
 /**
- * @param {object} project
- * @param {Map} takeCache
- * @param {object} preset  one of EXPORT_PRESETS
- * @param {{applyChain?: boolean, onProgress?: (p:number, label:string)=>void}} opts
- * @returns {Promise<{blob: Blob, filename: string, report: object}>}
+ * Render, normalise, limit and resample — everything up to encoding.
+ * Shared by the single-file export and the per-segment export, so the two
+ * can never disagree about loudness.
  */
-export async function exportProject(project, takeCache, preset, opts = {}) {
+async function renderMaster(project, takeCache, preset, opts = {}) {
   const progress = opts.onProgress || (() => {});
   const applyChain = opts.applyChain !== false;
   const normalise = preset.targetLufs !== null && preset.targetLufs !== undefined;
@@ -320,16 +320,29 @@ export async function exportProject(project, takeCache, preset, opts = {}) {
     voiceChainPreset: project.voiceChain?.preset,
     generatedAt: new Date().toISOString(),
   };
+  return { buffer, channels, report };
+}
+
+function encodeFor(preset, channels, sampleRate, onProgress) {
+  if (preset.format === "mp3") return encodeMp3(channels, sampleRate, preset.bitrate, onProgress);
+  return encodeWav(channels, sampleRate, preset.bitDepth || 24);
+}
+
+/**
+ * @param {object} project
+ * @param {Map} takeCache
+ * @param {object} preset  one of EXPORT_PRESETS
+ * @param {{applyChain?: boolean, onProgress?: (p:number, label:string)=>void}} opts
+ * @returns {Promise<{blob: Blob, filename: string, report: object}>}
+ */
+export async function exportProject(project, takeCache, preset, opts = {}) {
+  const progress = opts.onProgress || (() => {});
+  const { buffer, channels, report } = await renderMaster(project, takeCache, preset, opts);
 
   progress(0.8, preset.format === "mp3" ? "Encoding MP3" : "Writing WAV");
-  let blob;
-  if (preset.format === "mp3") {
-    blob = encodeMp3(channels, buffer.sampleRate, preset.bitrate, (p) =>
-      progress(0.8 + p * 0.18, "Encoding MP3"),
-    );
-  } else {
-    blob = encodeWav(channels, buffer.sampleRate, preset.bitDepth || 24);
-  }
+  const blob = encodeFor(preset, channels, buffer.sampleRate, (p) =>
+    progress(0.8 + p * 0.18, "Encoding MP3"),
+  );
 
   const ext = preset.format === "mp3" ? "mp3" : "wav";
   const filename = `${safeFilename(project.name)}_${isoDate()}_${preset.suffix}.${ext}`;
@@ -338,6 +351,109 @@ export async function exportProject(project, takeCache, preset, opts = {}) {
 
   progress(1, "Done");
   return { blob, filename, report };
+}
+
+/** Edit points inside the project, sorted, without near-duplicates. */
+export function editPointTimes(project) {
+  const dur = projectDuration(project);
+  const times = (project.markers || [])
+    .filter((m) => m.kind === "cut" && m.timeSec > 0.02 && m.timeSec < dur - 0.02)
+    .map((m) => m.timeSec)
+    .sort((a, b) => a - b);
+  return times.filter((t, i) => i === 0 || t - times[i - 1] > 0.02);
+}
+
+/**
+ * Export one file per stretch between edit points, zipped.
+ *
+ * The whole project is rendered and normalised once, then sliced, so every
+ * segment sits at the same loudness as the full mix would. Normalising each
+ * slice on its own would make a one-word segment come out as loud as a
+ * paragraph, which is not what you want when they're dropped back into an
+ * edit side by side.
+ *
+ * @param {{applyChain?: boolean, trim?: boolean, padSec?: number, onProgress?: Function}} opts
+ * @returns {Promise<{blob: Blob, filename: string, report: object, files: object[]}>}
+ */
+export async function exportSegments(project, takeCache, preset, opts = {}) {
+  const progress = opts.onProgress || (() => {});
+  const trim = opts.trim !== false;
+  const padSec = opts.padSec ?? 0.1;
+  const { buffer, channels, report } = await renderMaster(project, takeCache, preset, {
+    ...opts,
+    onProgress: (p, label) => progress(p * 0.75, label),
+  });
+
+  const sr = buffer.sampleRate;
+  const dur = projectDuration(project);
+  const bounds = [0, ...editPointTimes(project), dur];
+  const ext = preset.format === "mp3" ? "mp3" : "wav";
+  const base = `${safeFilename(project.name)}_${isoDate()}_${preset.suffix}`;
+  const digits = String(bounds.length - 1).length < 2 ? 2 : String(bounds.length - 1).length;
+
+  const files = [];
+  const segments = [];
+  for (let i = 0; i < bounds.length - 1; i++) {
+    progress(0.75 + (0.22 * i) / (bounds.length - 1), `Segment ${i + 1} of ${bounds.length - 1}`);
+    let s = Math.floor(bounds[i] * sr);
+    let e = Math.min(channels[0].length, Math.ceil(bounds[i + 1] * sr));
+    // The render carries a short tail past the last clip; keep it on the last segment.
+    if (i === bounds.length - 2) e = channels[0].length;
+    if (e - s < 1) continue;
+
+    if (trim) {
+      // Find the speech in the raw voice audio, not the rendered mix. The
+      // voice chain's compressor lifts the room tone for a few hundred ms
+      // after every phrase, which a trimmer reading the processed output
+      // mistakes for sound. The raw takes have a clean gap.
+      const DET_SR = 16000;
+      const mono = readVoiceMono(project, takeCache, bounds[i], bounds[i + 1], DET_SR);
+      const b = trimBounds([mono], DET_SR, { padSec });
+      if (!b) {
+        segments.push({ index: i + 1, startSec: round3(bounds[i]), endSec: round3(bounds[i + 1]), skipped: "silent" });
+        continue;
+      }
+      const s0 = s;
+      s = Math.max(s0, s0 + Math.floor((b.start / DET_SR) * sr));
+      // Trimmed at the end means the tail is dropped too, even on the last segment.
+      if (b.end < mono.length) e = Math.min(e, s0 + Math.ceil((b.end / DET_SR) * sr));
+    }
+    let slice = channels.map((ch) => ch.slice(s, e));
+    if (trim) edgeFades(slice, sr);
+
+    const n = files.length + 1;
+    const name = `${base}_${String(n).padStart(digits, "0")}.${ext}`;
+    const blob = encodeFor(preset, slice, sr);
+    files.push({ name, blob });
+    segments.push({
+      index: i + 1,
+      file: name,
+      startSec: round3(s / sr),
+      endSec: round3(e / sr),
+      durationSec: round3((e - s) / sr),
+    });
+  }
+
+  if (!files.length) throw new Error("Every segment came out silent — nothing to export.");
+
+  if (opts.withReport) {
+    const r = { ...report, trimmed: trim, padMs: Math.round(padSec * 1000), segments };
+    files.push({ name: `${base}.loudness.json`, blob: new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }) });
+  }
+
+  progress(0.98, "Packing zip");
+  const blob = await makeZip(files);
+  progress(1, "Done");
+  return {
+    blob,
+    filename: `${base}_segments.zip`,
+    report: { ...report, segments, fileBytes: blob.size },
+    files,
+  };
+}
+
+function round3(v) {
+  return Math.round(v * 1000) / 1000;
 }
 
 function round1(v) {

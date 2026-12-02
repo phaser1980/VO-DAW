@@ -54,6 +54,7 @@ const COLORS = {
   selection: "rgba(87,199,255,0.14)",
   selectionEdge: "#57c7ff",
   marker: "#e8a33d",
+  cut: "#ff6fae",
   dropTarget: "rgba(87,199,255,0.16)",
   dropTargetNew: "rgba(232,163,61,0.18)",
 };
@@ -974,8 +975,10 @@ export class Timeline extends EventTarget {
     for (const m of this.project.markers) {
       const x = Math.round(this.timeToX(m.timeSec)) + 0.5;
       if (x < 0 || x > this.viewW) continue;
-      ctx.strokeStyle = "rgba(232,163,61,0.45)";
-      ctx.setLineDash([3, 3]);
+      // Edit points are solid (they're where the files split); plain markers are dashed.
+      const cut = m.kind === "cut";
+      ctx.strokeStyle = cut ? "rgba(255,111,174,0.8)" : "rgba(232,163,61,0.45)";
+      ctx.setLineDash(cut ? [] : [3, 3]);
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
@@ -1038,7 +1041,8 @@ export class Timeline extends EventTarget {
     for (const m of this.project.markers) {
       const x = Math.round(this.timeToX(m.timeSec)) + 0.5;
       if (x < -60 || x > W) continue;
-      ctx.fillStyle = COLORS.marker;
+      const cut = m.kind === "cut";
+      ctx.fillStyle = cut ? COLORS.cut : COLORS.marker;
       ctx.beginPath();
       ctx.moveTo(x, RULER_H - 10);
       ctx.lineTo(x + 7, RULER_H - 6);
@@ -1047,7 +1051,7 @@ export class Timeline extends EventTarget {
       ctx.fill();
       ctx.fillRect(x - 0.5, 0, 1, RULER_H);
       if (this.pxPerSec > 20) {
-        ctx.fillStyle = "rgba(232,163,61,0.85)";
+        ctx.fillStyle = cut ? "rgba(255,111,174,0.9)" : "rgba(232,163,61,0.85)";
         ctx.font = "9px 'IBM Plex Sans', system-ui, sans-serif";
         ctx.fillText(truncate(ctx, m.label, 90), x + 9, RULER_H - 3);
       }
