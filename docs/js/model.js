@@ -102,6 +102,9 @@ export function makeProject({ name = "Untitled", sampleRate = 48000 } = {}) {
     takes: {},
     markers: [],
     script: { text: "", sections: [] },
+    // The video being voiced over: metadata only ({name, size, durationSec,
+    // volume, muted}); the file stays on disk. Timeline 0:00 = video 0:00.
+    video: null,
     voiceChain: defaultVoiceChain(),
     exportPresetId: "reels",
     // UI state that's worth persisting with the project

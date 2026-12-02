@@ -231,7 +231,8 @@ export class Timeline extends EventTarget {
     if (!this.project) return 0;
     let m = 0;
     for (const t of this.project.tracks) for (const c of t.clips) m = Math.max(m, clipEnd(c));
-    return m;
+    // A linked video makes its whole length reachable, even before anything's recorded.
+    return Math.max(m, this.project.video?.durationSec || 0);
   }
 
   zoom(factor, anchorSec = null) {
@@ -1034,6 +1035,17 @@ export class Timeline extends EventTarget {
       if (major && x >= 0) {
         ctx.fillStyle = COLORS.textDim;
         ctx.fillText(formatTime(t, step < 1), x + 3, 11);
+      }
+    }
+
+    // Video extent: a thin band along the top of the ruler.
+    const vd = this.project.video?.durationSec;
+    if (vd) {
+      const x0 = Math.max(0, this.timeToX(0));
+      const x1 = Math.min(W, this.timeToX(vd));
+      if (x1 > x0) {
+        ctx.fillStyle = "rgba(167,139,250,0.55)";
+        ctx.fillRect(x0, 0, x1 - x0, 3);
       }
     }
 

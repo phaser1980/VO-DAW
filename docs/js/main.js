@@ -27,6 +27,7 @@ import { Timeline } from "./ui/timeline.js";
 import { SfxPanel } from "./ui/sfx.js";
 import { ScriptPanel, markersFromSections } from "./ui/script.js";
 import { openExportDialog } from "./ui/exportdlg.js";
+import { VideoPanel, isVideoFile } from "./ui/video.js";
 import { toast, toastOk, toastError, confirmDialog, promptDialog, progressOverlay } from "./ui/toast.js";
 import {
   clamp, debounce, deepClone, downloadBlob, formatDb, formatTime,
@@ -42,6 +43,7 @@ const app = {
   timeline: null,
   sfx: null,
   script: null,
+  video: null,
   undo: [],
   redo: [],
   recordStartSec: 0,
@@ -74,10 +76,12 @@ async function init() {
   });
   app.sfx = new SfxPanel($("#sfx-panel"));
   app.script = new ScriptPanel($("#script-panel"));
+  app.video = new VideoPanel();
 
   wireTimeline();
   wireSfx();
   wireScript();
+  wireVideo();
   wireTopbar();
   wireTransport();
   wireChainStrip();
@@ -120,6 +124,7 @@ function setProject(project, { fresh } = {}) {
   $("#project-name").value = project.name;
   app.timeline.setProject(project);
   app.script.setProject(project);
+  app.video.setProject(project);
   $("#chain-preset").value = project.voiceChain.preset || "social";
   renderChainStages();
   updateTotals();
@@ -481,6 +486,12 @@ async function importSfx(sound, { timeSec, track }) {
 
 /** Import one or more local audio files. */
 async function importFiles(files, { timeSec, track }) {
+  const video = files.find(isVideoFile);
+  if (video) {
+    await app.video.loadFile(video, null);
+    files = files.filter((f) => !isVideoFile(f));
+    if (!files.length) return;
+  }
   const audio = files.filter((f) => /^audio\//.test(f.type) || /\.(wav|mp3|ogg|flac|m4a|aac|opus|aiff?)$/i.test(f.name));
   if (!audio.length) {
     toastError("No audio files in that drop.");
@@ -582,6 +593,61 @@ function addMarkerAtPlayhead() {
   app.timeline.draw();
   markDirty(true);
   setStatus(`Marker at ${formatTime(app.timeline.playheadSec)}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Video                                                               */
+/* ------------------------------------------------------------------ */
+
+function wireVideo() {
+  const v = app.video;
+  v.addEventListener("loaded", (e) => {
+    // Not an undo step: undo can't reload a file, only forget it.
+    const { meta, different, relinked } = e.detail;
+    app.project.video = meta;
+    app.timeline.resize();
+    updateTotals();
+    markDirty(true);
+    if (different) {
+      toast(`Reconnected a different file than before (“${meta.name}”). If the picture's off, check it's the same cut.`, "error", 7000);
+    } else {
+      toastOk(relinked ? `Reconnected “${meta.name}”` : `Video linked: timeline 0:00 is video 0:00`);
+    }
+    setStatus(`${meta.name} · ${formatTime(meta.durationSec)}`);
+  });
+  v.addEventListener("error", (e) => toastError(e.detail.message));
+  v.addEventListener("change", () => markDirty(true));
+  v.addEventListener("unlink", async () => {
+    const ok = await confirmDialog(
+      "Unlink the video?",
+      "The video file itself isn't touched. Your recordings stay where they are on the timeline.",
+      { okLabel: "Unlink" },
+    );
+    if (!ok) return;
+    app.project.video = null;
+    v.unlink();
+    app.timeline.resize();
+    markDirty(true);
+  });
+
+  $("#btn-video").addEventListener("click", openVideo);
+}
+
+/** Topbar button and V: show the panel; with nothing linked yet, go straight to the picker. */
+function openVideo() {
+  if (!app.project.video && !app.video.ready) {
+    app.video.show();
+    app.video.pickFile();
+    return;
+  }
+  app.video.toggle();
+}
+
+/** The timeline position the listener is hearing now (audio leaves the speakers late). */
+function heardSec() {
+  const ctx = engine.ctx;
+  const lat = ctx ? ctx.outputLatency || ctx.baseLatency || 0 : 0;
+  return Math.max(0, engine.positionSec - lat);
 }
 
 /* ------------------------------------------------------------------ */
@@ -916,6 +982,7 @@ async function toggleRecord() {
 
   app.pendingCuts = [];
   engine.startRecording();
+  app.video.startRecording(app.recordStartSec);
   $("#btn-record").classList.add("is-recording");
   $("#btn-record .rec-label").textContent = "Stop";
   setStatus(
@@ -934,6 +1001,9 @@ async function toggleRecord() {
 
 async function stopRecording() {
   clearTimeout(app._punchTimer);
+  // Stop the picture the moment Stop is hit, and find out how far the audio
+  // clock sat from the frames on screen during the take.
+  const videoShift = app.video.stopRecording();
   const track = voiceTargetTrack();
   const takeNo = Object.values(app.project.takes).filter((t) => t.source === "record").length + 1;
   const result = await engine.stopRecording(`Take ${takeNo}`);
@@ -958,8 +1028,12 @@ async function stopRecording() {
   const { take } = result;
   app.project.takes[take.id] = take;
 
-  const start = app.recordStartSec;
+  // Pin the take to the picture: a positive shift means the video was
+  // showing an earlier frame than the audio clock said, so the voice belongs
+  // earlier on the timeline.
+  const start = Math.max(0, app.recordStartSec - videoShift);
   const end = start + take.durationSec;
+  if (videoShift) for (const m of pending) m.timeSec = Math.max(0, m.timeSec - videoShift);
 
   // Multi-take: everything recorded over the same region joins one stack, so
   // the ◀ ▶ take buttons can swap between them without losing any audio.
@@ -988,6 +1062,7 @@ async function stopRecording() {
   app.punch = null;
   afterModelChange(
     `${take.name} · ${formatTime(take.durationSec)}` +
+      (videoShift ? ` · lined up to the video (${fmtShift(-videoShift)})` : "") +
       (cuts.n ? ` · ${cuts.n} edit point${cuts.n === 1 ? "" : "s"}, ${cuts.moved} snapped to a pause` : ""),
   );
   updateTakeLabel();
@@ -1055,7 +1130,7 @@ async function startPlayback(fromSec) {
     const n = await engine.play(app.project, fromSec, {
       throughChain: $("#chk-chain-preview").checked,
     });
-    if (!n) setStatus("Nothing to play from here.");
+    if (!n && !app.video.ready) setStatus("Nothing to play from here.");
   } catch (err) {
     console.error(err);
     toastError(`Playback failed: ${err.message}`);
@@ -1319,6 +1394,10 @@ function wireKeyboard() {
       case "F":
         tl.zoomToFit();
         break;
+      case "v":
+      case "V":
+        openVideo();
+        break;
       default:
         return;
     }
@@ -1393,6 +1472,11 @@ function tick(ts) {
     app.timeline.draw();
     $("#clock-main").textContent = formatTime(pos);
   }
+
+  // Picture follows the transport; while recording it runs free and is measured.
+  if (engine.recording) app.video.sampleRecording(app.recordStartSec + engine.elapsedRecordingSec);
+  else if (engine.playing) app.video.follow(heardSec(), true);
+  else app.video.follow(app.timeline.playheadSec, false);
 
   // Meters
   setMeter("#meter-in", engine.inputPeak);
