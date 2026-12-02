@@ -64,6 +64,8 @@ export function openExportDialog(project, takeCache, { defaultPreset = "reels" }
         </div>
       </fieldset>
 
+      ${project.video ? `<p class="ex-video-note">Starts at video 0:00, so it lines up with <b>${esc(project.video.name)}</b> when placed at zero in your editor.${""}</p>` : ""}
+
       <div class="ex-filename">
         <span>Saves as</span>
         <code class="ex-fn"></code>
