@@ -11,6 +11,7 @@ import { engine } from "./audio/engine.js";
 import { measureProject } from "./audio/render.js";
 import { VOICE_PRESETS, applyPreset } from "./audio/voicechain.js";
 import { integratedLoudness, samplePeakDb } from "./audio/loudness.js";
+import { snapToSilence } from "./audio/silence.js";
 import {
   makeProject, makeMarker, migrateProject, projectDuration,
   orphanTakeIds, TrackKind, clipEnd, clipDuration, findClip,
@@ -45,6 +46,10 @@ const app = {
   redo: [],
   recordStartSec: 0,
   punch: null, // {startSec, endSec} when recording into a selection
+  // Edit points pressed during the current recording. They're shown on the
+  // timeline straight away but only snapped (and committed to undo) once the
+  // take exists, because there's no audio to look at until recording stops.
+  pendingCuts: [],
   dirty: false,
   selectedClip: null, // {clip, track} shown in the clip inspector strip
 };
@@ -560,7 +565,8 @@ function wireScript() {
     if (!sections.length) return;
     pushUndo("markers from sections");
     const dur = projectDuration(app.project);
-    app.project.markers = markersFromSections(sections, dur);
+    const cuts = app.project.markers.filter((m) => m.kind === "cut");
+    app.project.markers = [...markersFromSections(sections, dur), ...cuts];
     app.script.renderMarkers();
     app.timeline.draw();
     markDirty(true);
@@ -576,6 +582,95 @@ function addMarkerAtPlayhead() {
   app.timeline.draw();
   markDirty(true);
   setStatus(`Marker at ${formatTime(app.timeline.playheadSec)}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Edit points (Ctrl+E)                                                */
+/* ------------------------------------------------------------------ */
+
+function cutCount() {
+  return app.project.markers.filter((m) => m.kind === "cut").length;
+}
+
+/**
+ * Drop an edit point where the transport is right now. Export can then split
+ * the project into one file per stretch between edit points.
+ *
+ * While recording there's no audio to analyse yet, so the point goes in at
+ * the raw press time and is snapped when recording stops (see
+ * commitPendingCuts). Otherwise it snaps straight away.
+ */
+function addEditPoint() {
+  const n = cutCount() + 1;
+  if (engine.recording) {
+    const timeSec = app.recordStartSec + engine.elapsedRecordingSec;
+    const marker = makeMarker({ timeSec, label: `Cut ${n}`, kind: "cut" });
+    app.pendingCuts.push(marker);
+    app.project.markers.push(marker);
+    flashEditPoint(n);
+    setStatus(`Edit point ${n} at ${formatTime(timeSec)} · snaps to the nearest pause when you stop`);
+    return;
+  }
+
+  const pressed = engine.playing ? engine.positionSec : app.timeline.playheadSec;
+  const { timeSec, snapped } = snapToSilence(app.project, engine.cache, pressed);
+  if (app.project.markers.some((m) => m.kind === "cut" && Math.abs(m.timeSec - timeSec) < 0.05)) {
+    flashEditPoint(null);
+    setStatus(`There's already an edit point at ${formatTime(timeSec)}.`);
+    return;
+  }
+  pushUndo("edit point");
+  app.project.markers.push(makeMarker({ timeSec, label: `Cut ${n}`, kind: "cut" }));
+  app.script.renderMarkers();
+  app.timeline.draw();
+  markDirty(true);
+  flashEditPoint(n);
+  setStatus(`Edit point ${n} at ${formatTime(timeSec)}${snapped ? ` (snapped ${fmtShift(timeSec - pressed)})` : ""}`);
+}
+
+/** Snap the edit points pressed during a take, now that the take's audio exists. */
+function commitPendingCuts() {
+  let moved = 0;
+  for (const m of app.pendingCuts) {
+    const { timeSec, snapped } = snapToSilence(app.project, engine.cache, m.timeSec);
+    if (snapped) moved++;
+    m.timeSec = timeSec;
+  }
+  const n = app.pendingCuts.length;
+  app.pendingCuts = [];
+  return { n, moved };
+}
+
+/** Take the pending edit points back out of the model (before an undo snapshot). */
+function detachPendingCuts() {
+  const ids = new Set(app.pendingCuts.map((m) => m.id));
+  app.project.markers = app.project.markers.filter((m) => !ids.has(m.id));
+}
+
+function fmtShift(sec) {
+  const ms = Math.round(sec * 1000);
+  return `${ms >= 0 ? "+" : "−"}${Math.abs(ms)} ms`;
+}
+
+/**
+ * Full-window flash so the press registers without looking at the timeline.
+ * Visual only, nothing audible, so it can't end up in the recording.
+ * `n` null means "seen, but nothing added" (a duplicate press).
+ */
+function flashEditPoint(n) {
+  let el = document.getElementById("cut-flash");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "cut-flash";
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = `<span class="cut-flash-badge"></span>`;
+    document.body.appendChild(el);
+  }
+  el.querySelector(".cut-flash-badge").textContent = n === null ? "already cut here" : `✂ ${n}`;
+  el.classList.toggle("is-dup", n === null);
+  el.classList.remove("is-on");
+  void el.offsetWidth; // restart the animation on rapid presses
+  el.classList.add("is-on");
 }
 
 /* ------------------------------------------------------------------ */
@@ -819,6 +914,7 @@ async function toggleRecord() {
   app.punch = sel && sel.endSec - sel.startSec > 0.2 ? { ...sel } : null;
   app.recordStartSec = app.punch ? app.punch.startSec : app.timeline.playheadSec;
 
+  app.pendingCuts = [];
   engine.startRecording();
   $("#btn-record").classList.add("is-recording");
   $("#btn-record .rec-label").textContent = "Stop";
@@ -845,7 +941,15 @@ async function stopRecording() {
   $("#btn-record").classList.remove("is-recording");
   $("#btn-record .rec-label").textContent = "Record";
 
+  // Pending edit points belong to this recording's undo step, so they come
+  // out of the model before the snapshot and go back in after.
+  const pending = app.pendingCuts;
+  detachPendingCuts();
+
   if (!result) {
+    app.pendingCuts = [];
+    app.script.renderMarkers();
+    app.timeline.draw();
     setStatus("Nothing captured.");
     return;
   }
@@ -875,11 +979,17 @@ async function stopRecording() {
   deleteRange(track, start, end, { ripple: false });
   compRange(track, start, end, take, { sourceOffsetSec: 0 });
 
+  app.project.markers.push(...pending);
+  const cuts = commitPendingCuts();
+
   app.timeline.setActiveTrack(track.id);
   app.timeline.setPlayhead(end);
   app.timeline.selection = null;
   app.punch = null;
-  afterModelChange(`${take.name} · ${formatTime(take.durationSec)}`);
+  afterModelChange(
+    `${take.name} · ${formatTime(take.durationSec)}` +
+      (cuts.n ? ` · ${cuts.n} edit point${cuts.n === 1 ? "" : "s"}, ${cuts.moved} snapped to a pause` : ""),
+  );
   updateTakeLabel();
   app.timeline.followPlayhead();
 }
@@ -1089,19 +1199,28 @@ async function measureLoudness() {
 
 function wireKeyboard() {
   window.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+
+    // Ctrl+E has to work mid-take even if the last thing touched was the
+    // input-gain slider or a checkbox, so it only backs off for fields you
+    // can actually type into.
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e" && !isTypingTarget(e.target)) {
+      e.preventDefault();
+      if (!e.repeat) addEditPoint();
+      return;
+    }
+
     const tag = e.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable) return;
-
-    const mod = e.ctrlKey || e.metaKey;
 
     if (mod && e.key.toLowerCase() === "s") {
       e.preventDefault();
       $("#btn-save").click();
       return;
     }
-    if (mod && e.key.toLowerCase() === "e") {
+    if (mod && e.shiftKey && e.key.toLowerCase() === "e") {
       e.preventDefault();
-      $("#btn-export").click();
+      if (!engine.recording) $("#btn-export").click();
       return;
     }
     if (mod && e.key.toLowerCase() === "z") {
@@ -1204,6 +1323,15 @@ function wireKeyboard() {
         return;
     }
   });
+}
+
+const NON_TYPING_INPUTS = new Set(["range", "checkbox", "radio", "button", "submit", "reset", "color", "file"]);
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  if (el.isContentEditable || el.tagName === "TEXTAREA") return true;
+  if (el.tagName === "INPUT") return !NON_TYPING_INPUTS.has((el.type || "text").toLowerCase());
+  return false;
 }
 
 /* ------------------------------------------------------------------ */

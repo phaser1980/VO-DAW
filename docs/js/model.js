@@ -79,8 +79,13 @@ export function makeTrack({
   return { id, name, kind, clips, volumeDb, muted, solo, collapsed, character };
 }
 
-export function makeMarker({ id = uid("mk"), timeSec = 0, label = "Marker" } = {}) {
-  return { id, timeSec, label };
+/**
+ * kind "marker" is a plain label (script sections, notes). kind "cut" is an
+ * edit point (Ctrl+E): export can split the project into one file per
+ * stretch between cuts. Both move with ripple edits the same way.
+ */
+export function makeMarker({ id = uid("mk"), timeSec = 0, label = "Marker", kind = "marker" } = {}) {
+  return { id, timeSec, label, kind };
 }
 
 export function makeProject({ name = "Untitled", sampleRate = 48000 } = {}) {

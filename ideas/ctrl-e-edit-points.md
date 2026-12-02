@@ -1,8 +1,10 @@
 # Idea: Ctrl+E edit points → multiple WAV exports
 
-> Status: idea, not started. Moved here from the placeholder repo
-> `The-Absolute-State-VO-DAW`. Target: StateVO Web (`docs/`), which already has
-> split, markers, script import and WAV export to build on.
+> Status: **built** in StateVO Web: Ctrl+E edit points with a flash,
+> snap-to-silence, and split + trimmed export (Export dialog → "Split at edit
+> points", one .zip). Export moved to Ctrl+Shift+E.
+> Dropped: script-driven file naming (sessions often have no script).
+> Not approved / not built: discard-last-take, WAV cue chunks, inaudible tone.
 
 ## The core idea holds up
 
@@ -33,7 +35,7 @@ The one case where a tone makes sense is if recording happens somewhere else (ha
 ## Additions that fit VO work
 
 - **Discard last take** (e.g. Ctrl+Backspace): flub a line, hit it, re-read, and the bad segment never gets exported.
-- **Script-driven naming:** paste the script, and each segment is named after its line, like `003_jumps_over_the_lazy.wav`, instead of `take_3.wav`.
+- ~~**Script-driven naming**~~: dropped, often recording without a script.
 - **Export options per segment:** trim silence (threshold plus ~100 ms head/tail padding so it doesn't sound chopped), optional normalize, consistent sample rate and bit depth.
 - **The flash:** a short full-screen border pulse plus a marker line on the waveform. Visual-only so nothing bleeds into the recording.
 

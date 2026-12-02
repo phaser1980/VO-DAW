@@ -32,6 +32,8 @@ uploaded — projects and audio live in that browser's IndexedDB.
   Podcast / Raw presets, running as one Web Audio graph for both monitoring and
   the export render
 - Script import with section markers and a teleprompter that follows playback
+- **Edit points** — press Ctrl+E while recording or playing; the point snaps to the
+  nearest pause, and export can split into one silence-trimmed file per phrase (zipped)
 - Export presets: Reels/TikTok −14 LUFS, Podcast −16, YouTube, clean WAV — plus
   a loudness report
 
