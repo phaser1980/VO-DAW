@@ -1,0 +1,10 @@
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.9
+soundfile>=0.12
+numpy<2
+pytest
+httpx
+# Nano isn't in the PyPI release (0.1.7 only has the Turbo loader), so install from the
+# commit that has nano=True. Pinned for reproducibility.
+chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git@ab55923

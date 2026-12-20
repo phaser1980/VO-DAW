@@ -12,6 +12,7 @@ import { measureProject } from "./audio/render.js";
 import { VOICE_PRESETS, applyPreset } from "./audio/voicechain.js";
 import { integratedLoudness, samplePeakDb } from "./audio/loudness.js";
 import { snapToSilence } from "./audio/silence.js";
+import { encodeWav } from "./audio/wav.js";
 import {
   makeProject, makeMarker, migrateProject, projectDuration,
   orphanTakeIds, TrackKind, clipEnd, clipDuration, findClip,
@@ -26,6 +27,7 @@ import {
 import { Timeline } from "./ui/timeline.js";
 import { SfxPanel } from "./ui/sfx.js";
 import { ScriptPanel, markersFromSections } from "./ui/script.js";
+import { TtsPanel } from "./ui/tts.js";
 import { openExportDialog } from "./ui/exportdlg.js";
 import { VideoPanel, isVideoFile } from "./ui/video.js";
 import { toast, toastOk, toastError, confirmDialog, promptDialog, progressOverlay } from "./ui/toast.js";
@@ -76,6 +78,12 @@ async function init() {
   });
   app.sfx = new SfxPanel($("#sfx-panel"));
   app.script = new ScriptPanel($("#script-panel"));
+  app.tts = new TtsPanel($("#script-panel .tts-mount"), {
+    getSelectedReference: selectedReferenceWav,
+    decodeFileToWav,
+    onGenerateStart: startTtsGuideTrack,
+    placeLine: placeTtsLine,
+  });
   app.video = new VideoPanel();
 
   wireTimeline();
@@ -447,6 +455,62 @@ function wireSfx() {
 }
 
 /** Pull an SFX preview through the proxy, import it, drop it on the timeline. */
+/* ------------------------------------------------------------------ */
+/* TTS guide track                                                     */
+/* ------------------------------------------------------------------ */
+
+const TTS_GAP_SEC = 0.35;
+let ttsGuide = null; // { track, cursorSec } for the run in progress
+
+/** The selected voice clip's audio (trimmed to the clip), as 16-bit WAV, for the companion. */
+async function selectedReferenceWav() {
+  const sel = app.selectedClip;
+  if (!sel) return null;
+  if (sel.track.kind !== TrackKind.VOICE) {
+    throw new Error("Pick a clip on a voice track as the reference.");
+  }
+  const cached = await engine.getTakeAudio(sel.clip.takeId);
+  if (!cached) return null;
+  const channels = sliceClipChannels(cached.buffer, sel.clip).map((c) => c.slice());
+  return encodeWav(channels, cached.buffer.sampleRate, 16);
+}
+
+/** Decode any dropped audio file and re-encode it as 16-bit WAV for upload. */
+async function decodeFileToWav(file) {
+  await engine.ensureContext();
+  const decoded = await engine.ctx.decodeAudioData((await file.arrayBuffer()).slice(0));
+  const channels = [];
+  for (let c = 0; c < Math.min(decoded.numberOfChannels, 2); c++) {
+    channels.push(decoded.getChannelData(c).slice());
+  }
+  return encodeWav(channels, decoded.sampleRate, 16);
+}
+
+function startTtsGuideTrack() {
+  pushUndo("TTS guide");
+  const track = app.timeline.addTrack("TTS guide", TrackKind.VOICE);
+  ttsGuide = { track, cursorSec: app.timeline.playheadSec };
+  markDirty(true);
+}
+
+async function placeTtsLine(blob, text, index) {
+  await engine.ensureContext();
+  const { take } = await engine.importAudio(blob, {
+    name: shortName(text, 40),
+    source: "tts",
+    meta: { text },
+  });
+  app.project.takes[take.id] = take;
+  const { clip } = app.timeline.placeTake(take, {
+    timeSec: ttsGuide.cursorSec,
+    track: ttsGuide.track,
+    name: shortName(text, 40),
+  });
+  ttsGuide.cursorSec = clipEnd(clip) + TTS_GAP_SEC;
+  markDirty(true);
+  updateTotals();
+}
+
 async function importSfx(sound, { timeSec, track }) {
   if (!app.sfx.configured) {
     toastError("Set the Freesound proxy URL in the SFX panel's ⚙ settings first.");

@@ -42,6 +42,7 @@ export class ScriptPanel extends EventTarget {
         <button class="sp-tab is-on" data-tab="script">Script</button>
         <button class="sp-tab" data-tab="markers">Markers</button>
         <button class="sp-tab" data-tab="prompter">Prompter</button>
+        <button class="sp-tab" data-tab="tts">TTS</button>
       </div>
 
       <section class="sp-pane" data-pane="script">
@@ -82,6 +83,10 @@ Good evening, and welcome to the Absolute State.
           </div>
         </div>
         <div class="sp-prompter"></div>
+      </section>
+
+      <section class="sp-pane" data-pane="tts" hidden>
+        <div class="tts-mount"></div>
       </section>
     `;
 
